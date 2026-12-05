@@ -60,6 +60,7 @@ export function fresh(startDate = today()) {
       targets: [],
       taskOutcomes: {},
       taskMoves: {},
+      earlyTasks: {},
       contentVersion: 5,
     },
     courses: structuredClone(seed.courses),
@@ -177,6 +178,7 @@ export function importProgress(input) {
     targets: [],
     taskOutcomes: {},
     taskMoves: {},
+    earlyTasks: {},
   };
   if (object(source.weeklyReview)) {
     for (const [week, review] of Object.entries(source.weeklyReview)) {
@@ -215,8 +217,19 @@ export function importProgress(input) {
   settings.targets = importTargets(source.targets);
   const importedTopicIds = new Set(topics.map((topic) => topic.id));
   const targetById = new Map(settings.targets.map((target) => [target.id, target]));
-  settings.taskOutcomes = importTaskOutcomes(source.taskOutcomes, importedTopicIds, targetById);
   settings.taskMoves = importTaskMoves(source.taskMoves, importedTopicIds, targetById);
+  settings.earlyTasks = importEarlyTasks(
+    source.earlyTasks,
+    importedTopicIds,
+    targetById,
+    settings.taskMoves,
+  );
+  settings.taskOutcomes = importTaskOutcomes(
+    source.taskOutcomes,
+    importedTopicIds,
+    targetById,
+    settings.earlyTasks,
+  );
   return { schemaVersion: 1, settings, courses, topics, logs };
 }
 
@@ -303,7 +316,7 @@ function validTargetTask(id, targetById) {
   return rule && isTargetDue(rule, parts.dueDate) ? parts : null;
 }
 
-function importTaskOutcomes(source, topicIds, targetById) {
+function importTaskOutcomes(source, topicIds, targetById, earlyTasks) {
   if (!object(source)) return {};
   const outcomes = {};
   for (const [date, changes] of Object.entries(source)) {
@@ -313,7 +326,11 @@ function importTaskOutcomes(source, topicIds, targetById) {
       if (value !== 'finished' && value !== 'dismissed') continue;
       if (id.startsWith('topic:') && topicIds.has(id.slice(6))) valid[id] = value;
       const targetTask = validTargetTask(id, targetById);
-      if (targetTask && targetTask.dueDate <= date) valid[id] = value;
+      if (
+        (targetTask && targetTask.dueDate <= date) ||
+        (value === 'finished' && Object.hasOwn(earlyTasks[date] || {}, id))
+      )
+        valid[id] = value;
     }
     if (Object.keys(valid).length) outcomes[date] = valid;
   }
@@ -341,6 +358,48 @@ function importTaskMoves(source, topicIds, targetById) {
       nextPossibleDate = move.scheduledDate;
     }
     if (moves.length) result[id] = { dueDate: entry.dueDate, moves };
+  }
+  return result;
+}
+
+function importEarlyTasks(source, topicIds, targetById, moves) {
+  if (!object(source)) return {};
+  const result = {};
+  for (const [date, selections] of Object.entries(source)) {
+    if (!validDate(date) || !object(selections)) continue;
+    const tomorrow = addDays(date, 1);
+    if (!validDate(tomorrow)) continue;
+    const valid = {};
+    for (const [id, record] of Object.entries(selections)) {
+      if (!object(record) || !validDate(record.dueDate)) continue;
+      if (id.startsWith('topic:')) {
+        if (!topicIds.has(id.slice(6))) continue;
+      } else {
+        if (!id.startsWith('target:') || id.at(-11) !== ':') continue;
+        const { targetId, dueDate } = targetTaskParts(id);
+        const target = targetById.get(targetId);
+        // A rule might have ended after the selected occurrence was completed.
+        if (
+          !target ||
+          dueDate !== record.dueDate ||
+          !isTargetDue({ ...target, endDate: undefined }, dueDate)
+        )
+          continue;
+      }
+      if (record.scheduledDate !== undefined) {
+        if (
+          record.scheduledDate !== tomorrow ||
+          moves[id]?.dueDate !== record.dueDate ||
+          !moves[id].moves.some((move) => move.scheduledDate === tomorrow)
+        )
+          continue;
+      } else if (record.dueDate !== tomorrow) continue;
+      valid[id] = {
+        dueDate: record.dueDate,
+        ...(record.scheduledDate ? { scheduledDate: record.scheduledDate } : {}),
+      };
+    }
+    if (Object.keys(valid).length) result[date] = valid;
   }
   return result;
 }
@@ -498,7 +557,7 @@ function addCustomDayTasks(rows, state, date, earlier, todayActions, moves) {
   }
 }
 
-export function getDayTasks(state, date) {
+function scheduledDayTasks(state, date) {
   const base = getPlan(state, date);
   const baseIds = new Set(base?.ids || []);
   const baseCompleted = new Set(base?.completed || []);
@@ -549,6 +608,86 @@ export function getDayTasks(state, date) {
   return rows.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
 }
 
+const scheduledFor = (row, date) => !row.carried && (row.scheduledDate || row.dueDate) === date;
+
+function completedSelection(state, date, id, record) {
+  if (state.settings.taskOutcomes?.[date]?.[id] !== 'finished') return null;
+  const common = { id, ...record, carried: false, completed: true };
+  if (id.startsWith('topic:')) {
+    const topic = state.topics.find((topic) => topic.id === id.slice(6));
+    return (
+      topic && {
+        ...common,
+        title: topic.title,
+        minutes: Math.round(topic.hours * 60),
+        topicId: topic.id,
+      }
+    );
+  }
+  const { targetId } = targetTaskParts(id);
+  const target = state.settings.targets?.find((target) => target.id === targetId);
+  return target && { ...common, title: target.title, minutes: target.minutes, recurringId: target.id };
+}
+
+export function getDayTasks(state, date) {
+  const scheduled = scheduledDayTasks(state, date);
+  const selections = state.settings.earlyTasks;
+  if (!selections) return scheduled;
+  const yesterday = addDays(date, -1);
+  const previousSelections = Object.entries(selections[yesterday] || {});
+  const todaySelections = Object.entries(selections[date] || {});
+  if (!previousSelections.length && !todaySelections.length) return scheduled;
+  const rows = new Map(scheduled.map((row) => [row.id, row]));
+  for (const [id, record] of previousSelections) {
+    const completed = completedSelection(state, yesterday, id, record);
+    if (completed) rows.set(id, { ...completed, completedEarly: true });
+  }
+  if (todaySelections.length) {
+    const tomorrow = addDays(date, 1);
+    const upcoming = new Map(scheduledDayTasks(state, tomorrow).map((row) => [row.id, row]));
+    for (const [id, record] of todaySelections) {
+      const completed = completedSelection(state, date, id, record);
+      const pending = upcoming.get(id);
+      if (
+        completed ||
+        (pending &&
+          scheduledFor(pending, tomorrow) &&
+          pending.dueDate === record.dueDate &&
+          pending.scheduledDate === record.scheduledDate)
+      ) {
+        rows.set(id, {
+          ...(completed || pending),
+          completed: !!completed,
+          early: true,
+          earlyFor: tomorrow,
+        });
+      }
+    }
+  }
+  return [...rows.values()].sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+}
+
+export function getTomorrowTasks(state, date) {
+  if (!validDate(date)) return [];
+  const tomorrow = addDays(date, 1);
+  if (!validDate(tomorrow)) return [];
+  const todayIds = new Set(getDayTasks(state, date).map((row) => row.id));
+  return scheduledDayTasks(state, tomorrow).filter(
+    (row) => scheduledFor(row, tomorrow) && !row.completed && !todayIds.has(row.id),
+  );
+}
+
+export function addTomorrowTasks(state, date, ids) {
+  const requested = new Set(ids);
+  const selections = getTomorrowTasks(state, date).filter((row) => requested.has(row.id));
+  if (!selections.length) return 0;
+  const early = ((state.settings.earlyTasks ||= {})[date] ||= {});
+  for (const { id, dueDate, scheduledDate } of selections) {
+    early[id] = { dueDate, ...(scheduledDate ? { scheduledDate } : {}) };
+  }
+  return selections.length;
+}
+
 function changeOutcome(state, date, id, value) {
   const outcomes = (state.settings.taskOutcomes ||= {});
   if (value) {
@@ -561,6 +700,13 @@ function changeOutcome(state, date, id, value) {
 }
 
 export function setDayTaskCompleted(state, date, row, checked) {
+  if (row.completedEarly) return;
+  if (row.early) {
+    if (state.settings.earlyTasks?.[date]?.[row.id]) {
+      changeOutcome(state, date, row.id, checked ? 'finished' : undefined);
+    }
+    return;
+  }
   const plan = row.topicId && getPlan(state, date);
   if (
     plan &&
@@ -577,6 +723,7 @@ export function setDayTaskCompleted(state, date, row, checked) {
 }
 
 export function dismissDayTask(state, date, row) {
+  if (row.early || row.completedEarly) return;
   changeOutcome(state, date, row.id, 'dismissed');
 }
 
@@ -598,7 +745,7 @@ function hasLaterOutcome(state, row, fromDate) {
 export function moveDayTask(state, fromDate, task, toDate) {
   if (!validDate(fromDate) || !validDate(toDate) || toDate <= fromDate || !task?.id) return false;
   const row = getDayTasks(state, fromDate).find((candidate) => candidate.id === task.id);
-  if (!row || row.completed || hasLaterOutcome(state, row, fromDate)) return false;
+  if (!row || row.early || row.completed || hasLaterOutcome(state, row, fromDate)) return false;
   const moves = (state.settings.taskMoves ||= {});
   const entry = (moves[row.id] ||= { dueDate: row.dueDate, moves: [] });
   const previous = entry.moves.at(-1);
@@ -638,15 +785,26 @@ export function addTarget(state, fields, date) {
 export function stopTarget(state, ruleId, date) {
   const rule = state.settings.targets?.find((target) => target.id === ruleId);
   if (!rule || rule.repeat === 'once' || (rule.endDate && date >= rule.endDate)) return;
-  if (date >= rule.startDate) rule.endDate = date;
-  else state.settings.targets = state.settings.targets.filter((target) => target.id !== ruleId);
+  if (date >= rule.startDate) {
+    rule.endDate = date;
+    return;
+  }
+  const firstOccurrence = targetTaskId(rule.id, rule.startDate);
+  if (
+    state.settings.earlyTasks?.[date]?.[firstOccurrence] &&
+    state.settings.taskOutcomes?.[date]?.[firstOccurrence] === 'finished'
+  ) {
+    rule.endDate = rule.startDate;
+    return;
+  }
+  state.settings.targets = state.settings.targets.filter((target) => target.id !== ruleId);
 }
 
 export function getCompletionSeries(state, week) {
   const start = weekStart(state, week);
   return Array.from({ length: 7 }, (_, index) => {
     const date = addDays(start, index);
-    const rows = getDayTasks(state, date);
+    const rows = getDayTasks(state, date).filter((row) => !row.completedEarly);
     return { date, completed: rows.filter((row) => row.completed).length, total: rows.length };
   });
 }
@@ -663,10 +821,13 @@ export function saveSession(state, fields, date, existing) {
     createdAt: existing?.createdAt || timestamp,
     updatedAt: timestamp,
   };
+  const early =
+    state.settings.earlyTasks?.[session.date]?.[topicTaskId(topic.id)] &&
+    getDayTasks(state, session.date).find((row) => row.early && row.topicId === topic.id);
   if (existing) state.logs[state.logs.findIndex((log) => log.id === existing.id)] = session;
   else state.logs.push(session);
   if (done({ status: session.statusAfter })) {
-    const row = getDayTasks(state, session.date).find((task) => task.topicId === topic.id);
+    const row = early || getDayTasks(state, session.date).find((task) => task.topicId === topic.id);
     if (row) setDayTaskCompleted(state, session.date, row, true);
     else {
       const id = topicTaskId(topic.id);

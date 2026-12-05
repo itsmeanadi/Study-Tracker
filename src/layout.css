@@ -153,6 +153,20 @@
   flex-wrap: wrap;
   gap: 6px 12px;
 }
+.tomorrow-task-actions {
+  margin-top: 12px;
+}
+.tomorrow-task-choices {
+  overflow-wrap: anywhere;
+}
+.task-due {
+  display: inline-block;
+  margin-top: 2px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg);
+  font-size: 12px;
+}
 .task-actions {
   justify-content: end;
 }

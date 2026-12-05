@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   activeTopics,
   addTarget,
   addDays,
+  addTomorrowTasks,
   color,
   currentWeek,
   dismissDayTask,
@@ -11,6 +12,7 @@ import {
   getCompletionSeries,
   getDayTasks,
   getPlan,
+  getTomorrowTasks,
   hours,
   moveDayTask,
   percent,
@@ -381,13 +383,121 @@ function QuickTarget({ date, update }) {
   );
 }
 
-function DailyTask({ state, task, date, open, update, onMove }) {
+function TomorrowTaskPicker({ tasks, onAdd, onClose }) {
+  const dialog = useRef(null);
+  const [selected, setSelected] = useState(() => new Set());
+  const selectedIds = tasks.filter((task) => selected.has(task.id)).map((task) => task.id);
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  function close() {
+    dialog.current.close();
+    onClose();
+  }
+
+  return (
+    <dialog
+      ref={dialog}
+      className="modal"
+      aria-labelledby="tomorrow-task-title"
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
+    >
+      <div className="modal-inner">
+        <div className="sectionhead">
+          <h2 id="tomorrow-task-title">Start tomorrow’s tasks</h2>
+          <button type="button" className="btn small" onClick={close}>
+            Close
+          </button>
+        </div>
+        {tasks.length ? (
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!selectedIds.length) return;
+              onAdd(selectedIds);
+              close();
+            }}
+          >
+            <div
+              className="plan-choices tomorrow-task-choices"
+              role="group"
+              aria-label="Tomorrow’s pending tasks"
+            >
+              {tasks.map((task) => (
+                <label key={task.id}>
+                  <input
+                    type="checkbox"
+                    checked={selected.has(task.id)}
+                    onChange={(event) => {
+                      const checked = event.target.checked;
+                      setSelected((previous) => {
+                        const next = new Set(previous);
+                        if (checked) next.add(task.id);
+                        else next.delete(task.id);
+                        return next;
+                      });
+                    }}
+                  />
+                  <span>
+                    <strong>{task.title}</strong>
+                    <small className="muted">
+                      Due {formatDate(task.dueDate)} · {task.minutes} min
+                      {task.scheduledDate && ' · Moved to ' + formatDate(task.scheduledDate)}
+                    </small>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="tomorrow-task-actions">
+              <button type="submit" className="btn primary" disabled={!selectedIds.length}>
+                Add to today
+              </button>
+            </div>
+          </form>
+        ) : (
+          <p className="empty">No pending tasks for tomorrow.</p>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+function StartTomorrowTasks({ state, date, update }) {
+  const [open, setOpen] = useState(false);
+  function add(ids) {
+    if (date === today()) update((draft) => addTomorrowTasks(draft, date, ids) || false);
+  }
+  return (
+    <>
+      <button type="button" className="btn small" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+        Start tomorrow’s tasks
+      </button>
+      {open && (
+        <TomorrowTaskPicker
+          tasks={getTomorrowTasks(state, date)}
+          onAdd={add}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+function DailyTask({ state, task, date, open, update, onMove, showDueDate }) {
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState('');
   const topic = state.topics.find((topic) => topic.id === task.topicId);
   const course = topic && courseFor(state, topic);
   const checked = task.completed;
-  const canMove = !checked && (task.carried || task.scheduledDate) && date < '9999-12-31';
+  const showDue = showDueDate || task.early || task.completedEarly;
+  const dueLabel = 'Due ' + formatDate(task.dueDate);
+  const canMove = !task.early && !checked && (task.carried || task.scheduledDate) && date < '9999-12-31';
   function move(event) {
     event.preventDefault();
     const destination = new FormData(event.currentTarget).get('date');
@@ -403,11 +513,12 @@ function DailyTask({ state, task, date, open, update, onMove }) {
         <button
           className="target-check"
           aria-pressed={checked}
+          disabled={task.completedEarly}
           aria-label={
-            (checked ? 'Undo' : 'Complete') +
+            (task.completedEarly ? 'Completed early' : checked ? 'Undo' : 'Complete') +
             ' daily target: ' +
             task.title +
-            (task.carried || task.scheduledDate ? ' due ' + formatDate(task.dueDate) : '')
+            (showDue || task.carried || task.scheduledDate ? ' due ' + formatDate(task.dueDate) : '')
           }
           onClick={() => update((draft) => setDayTaskCompleted(draft, date, task, !checked))}
         >
@@ -420,13 +531,15 @@ function DailyTask({ state, task, date, open, update, onMove }) {
               topic ? course?.name : 'Custom target',
               task.minutes + ' min',
               topic?.status,
-              task.scheduledDate ? 'Originally due ' + formatDate(task.dueDate) : null,
+              !showDue && task.scheduledDate ? 'Originally due ' + formatDate(task.dueDate) : null,
               task.scheduledDate ? 'Moved to ' + formatDate(task.scheduledDate) : null,
-              task.carried && !task.scheduledDate ? 'Due ' + formatDate(task.dueDate) : null,
+              !showDue && task.carried && !task.scheduledDate ? dueLabel : null,
+              task.completedEarly ? 'Completed early' : null,
             ]
               .filter(Boolean)
               .join(' · ')}
           </p>
+          {showDue && <span className="task-due muted">{dueLabel}</span>}
         </div>
         <div className="task-actions">
           {topic && (
@@ -447,7 +560,7 @@ function DailyTask({ state, task, date, open, update, onMove }) {
               Move to…
             </button>
           )}
-          {(task.carried || task.recurringId || task.scheduledDate) && !checked && (
+          {!task.early && (task.carried || task.recurringId || task.scheduledDate) && !checked && (
             <button
               className="text-btn"
               aria-label={'Dismiss ' + task.title + ' due ' + formatDate(task.dueDate)}
@@ -517,6 +630,8 @@ export function Daily({
   const targets = getDayTasks(state, date);
   const planned = targets.filter((task) => !task.carried);
   const backlog = targets.filter((task) => task.carried);
+  const earlyTitles = new Set(targets.filter((task) => task.early).map((task) => task.title));
+  const countedTargets = targets.filter((task) => !task.completedEarly);
   const repeaters = (state.settings.targets || []).filter(
     (rule) => rule.repeat !== 'once' && (!rule.endDate || rule.endDate > today()),
   );
@@ -524,7 +639,7 @@ export function Daily({
     .filter((log) => log.date === date)
     .slice()
     .reverse();
-  const completed = targets.filter((task) => task.completed).length;
+  const completed = countedTargets.filter((task) => task.completed).length;
   function onMove(task, destination) {
     if (!destination || destination <= date) return false;
     const moved = update((draft) => moveDayTask(draft, date, task, destination));
@@ -567,10 +682,10 @@ export function Daily({
             <ProgressHeading
               label={date === today() ? 'Today’s plan' : formatDate(date) + ' plan'}
               count={completed}
-              total={targets.length}
+              total={countedTargets.length}
               unit="targets"
             >
-              {targets.length - completed} remaining · {hours(totalMinutes(sessions))} studied
+              {countedTargets.length - completed} remaining · {hours(totalMinutes(sessions))} studied
             </ProgressHeading>
             <div className="task-header">
               <h2>Tasks</h2>
@@ -578,6 +693,9 @@ export function Daily({
                 <button className="text-btn" onClick={() => open('plan')}>
                   {plan ? 'Edit plan' : 'Plan day'}
                 </button>
+                {date === today() && (
+                  <StartTomorrowTasks key={'tomorrow-' + date} {...{ state, date, update }} />
+                )}
                 <QuickTarget key={date} {...{ date, update }} />
               </div>
             </div>
@@ -592,7 +710,11 @@ export function Daily({
             {planned.length ? (
               <div className="target-list">
                 {planned.map((task) => (
-                  <DailyTask key={date + task.id} {...{ state, task, date, open, update, onMove }} />
+                  <DailyTask
+                    key={date + task.id}
+                    {...{ state, task, date, open, update, onMove }}
+                    showDueDate={earlyTitles.has(task.title)}
+                  />
                 ))}
               </div>
             ) : (
@@ -612,7 +734,11 @@ export function Daily({
                 </summary>
                 <div className="target-list">
                   {backlog.map((task) => (
-                    <DailyTask key={date + task.id} {...{ state, task, date, open, update, onMove }} />
+                    <DailyTask
+                      key={date + task.id}
+                      {...{ state, task, date, open, update, onMove }}
+                      showDueDate={earlyTitles.has(task.title)}
+                    />
                   ))}
                 </div>
               </details>

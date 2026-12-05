@@ -5,6 +5,7 @@ StudyOS is an IITM BS degree planner built with React, Express, Node.js, and Mon
 ## Daily targets and Friends
 
 - **Add target** defaults to 30 minutes every day. Choose **Selected weekdays** to pick the days, or **Once** for a one-off target. Recurring targets can have an end date, and **Manage daily targets** can stop a schedule early.
+- Use **Start tomorrow’s tasks** in today’s plan to bring forward selected tasks. Each task keeps its due date, and an early finish is credited on the day you complete it.
 - Unfinished targets carry forward in **Backlog**. Use **Move to…** to schedule a single occurrence for a later day while keeping its original due date. Other occurrences keep their dates. Use **Skip** to clear an item.
 - **Content completion** shows completed syllabus topics and daily checkmarks. The roadmap also charts syllabus completion across planned weeks. Open **Study history** on a roadmap topic to see its sessions, total minutes, recent notes, and evidence.
 - In **Friends**, the owner creates a separate login code for each friend and can revoke access. Send the code privately to the intended person. It works as that person's password, and the app displays it only when created. A friend can enable progress sharing to show course completion and copyable tasks to the signed-in group. Sharing starts off, and private study records remain in that friend's tracker.
