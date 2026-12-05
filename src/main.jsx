@@ -2,9 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import {
   addDays,
+  addTarget,
   currentWeek,
   exportProgress,
   fresh,
+  getDayTasks,
   getPlan,
   importProgress,
   saveSession,
@@ -13,6 +15,7 @@ import {
 } from './model.js';
 import { Daily, Weekly, Roadmap } from './views.jsx';
 import { Editor } from './editors.jsx';
+import { Friends } from './friends.jsx';
 import {
   checkPermission,
   createBackup,
@@ -25,10 +28,16 @@ import {
 import './styles.css';
 import './layout.css';
 
-const pages = { daily: 'Daily study', weekly: 'Weekly goals', roadmap: 'Overall roadmap' };
+const pages = {
+  daily: 'Daily study',
+  weekly: 'Weekly goals',
+  roadmap: 'Overall roadmap',
+  friends: 'Friends',
+};
 
-async function request(method = 'GET', body) {
-  const response = await fetch('/api/tracker', {
+async function request(method = 'GET', body, actionQuery) {
+  const endpoint = '/api/tracker' + (actionQuery ? '?action=' + actionQuery : '');
+  const response = await fetch(endpoint, {
     method,
     headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -45,6 +54,7 @@ async function request(method = 'GET', body) {
 function App() {
   const [screen, setScreen] = useState('loading');
   const [state, setState] = useState(null);
+  const [account, setAccount] = useState(null);
   const [status, setStatus] = useState({ text: '' });
   const [page, setPage] = useState('daily');
   const [date, setDate] = useState(today);
@@ -55,6 +65,7 @@ function App() {
   const [linked, setLinked] = useState(null);
   const [fileBusy, setFileBusy] = useState(false);
   const file = useRef(null);
+  const lastToday = useRef(today());
   const sync = useRef({ latest: null, pending: null, revision: 0, saving: false });
 
   async function load() {
@@ -63,13 +74,20 @@ function App() {
     try {
       const result = await request();
       const latest = result.state ? importProgress(result.state) : fresh();
-      sync.current = { latest, pending: null, revision: result.revision, saving: false };
+      const profileId = result.profile.id;
+      sync.current = { latest, pending: null, revision: result.revision, profileId, saving: false };
+      setAccount(result.profile);
       setState(latest);
       setWeek(currentWeek(latest));
       setDate(today());
       setScreen('tracker');
       setStatus({ text: result.state ? 'Saved to MongoDB' : 'Progress saves to MongoDB' });
-      if (supportsFileLink()) restoreLink().then(setLinked);
+      setLinked(null);
+      if (supportsFileLink()) {
+        restoreLink(profileId).then((handle) => {
+          if (sync.current.profileId === profileId) setLinked(handle);
+        });
+      }
       freezeToday(latest);
     } catch (error) {
       setScreen(error.status === 401 ? 'login' : 'error');
@@ -86,6 +104,25 @@ function App() {
     return () => window.removeEventListener('beforeunload', guard);
   }, []);
 
+  useEffect(() => {
+    function followToday() {
+      const previous = lastToday.current;
+      const next = today();
+      if (previous === next) return;
+      lastToday.current = next;
+      if (date === previous && screen === 'tracker') {
+        setDate(next);
+        freezeToday(sync.current.latest);
+      }
+    }
+    const interval = window.setInterval(followToday, 30_000);
+    document.addEventListener('visibilitychange', followToday);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', followToday);
+    };
+  }, [date, screen]);
+
   async function flush() {
     const job = sync.current;
     if (job.saving || !job.pending) return;
@@ -94,7 +131,11 @@ function App() {
     try {
       while (job.pending) {
         const draft = job.pending;
-        const response = await request('PUT', { state: draft, revision: job.revision });
+        const response = await request('PUT', {
+          state: draft,
+          revision: job.revision,
+          profileId: job.profileId,
+        });
         job.revision = response.revision;
         if (job.pending === draft) job.pending = null;
       }
@@ -147,7 +188,10 @@ function App() {
     const password = new FormData(event.currentTarget).get('password');
     setBusy(true);
     try {
-      await request('POST', { password });
+      await request('POST', {
+        password,
+        ...(sync.current.pending ? { profileId: sync.current.profileId } : {}),
+      });
       if (sync.current.pending) {
         setScreen('tracker');
         await flush();
@@ -164,10 +208,14 @@ function App() {
   async function logout() {
     if (sync.current.pending) return;
     try {
-      await request('DELETE', {});
+      await request('DELETE', { profileId: sync.current.profileId });
       sync.current.latest = null;
+      sync.current.profileId = null;
       setState(null);
+      setAccount(null);
       setEditor(null);
+      setLinked(null);
+      setPage('daily');
       setNotice('');
       setScreen('login');
       setStatus({ text: '' });
@@ -188,9 +236,10 @@ function App() {
     setNotice('Progress JSON downloaded.');
   }
 
-  async function applyBackup(selected) {
+  async function applyBackup(selected, profileId) {
     if (selected.size > 15 * 1024 * 1024) throw Error('The backup is larger than 15 MB.');
     const next = importProgress(JSON.parse(await selected.text()));
+    if (sync.current.profileId !== profileId) return false;
     if (new Blob([JSON.stringify(next)]).size > 3_000_000)
       throw Error('The imported plan exceeds the cloud storage limit.');
     if (!confirm('Replace your current StudyOS plan with this JSON backup?')) return false;
@@ -205,30 +254,35 @@ function App() {
 
   async function importFile(event) {
     const selected = event.target.files[0];
+    const profileId = sync.current.profileId;
     event.target.value = '';
     if (!selected) return;
     try {
-      await applyBackup(selected);
+      await applyBackup(selected, profileId);
     } catch (error) {
       setNotice('Import failed. ' + error.message);
     }
   }
 
   async function linkedBackup(action) {
+    const { profileId, latest } = sync.current;
     setFileBusy(true);
     try {
       if (action === 'save') {
         const handle = linked || (await createBackup());
-        await writeBackup(handle, JSON.stringify(exportProgress(sync.current.latest), null, 2));
-        setLinked(handle);
-        await rememberLink(handle);
-        setNotice('Backup file saved.');
+        if (sync.current.profileId !== profileId) return;
+        await writeBackup(handle, JSON.stringify(exportProgress(latest), null, 2));
+        await rememberLink(handle, profileId);
+        if (sync.current.profileId === profileId) {
+          setLinked(handle);
+          setNotice('Backup file saved.');
+        }
       } else {
         const handle = action === 'choose' || !linked ? await openBackup() : linked;
         await checkPermission(handle, 'read');
-        if (await applyBackup(await handle.getFile())) {
+        if (await applyBackup(await handle.getFile(), profileId)) {
           setLinked(handle);
-          await rememberLink(handle);
+          await rememberLink(handle, profileId);
         }
       }
     } catch (error) {
@@ -308,6 +362,37 @@ function App() {
     selectDay: (day) => navigate('daily', day),
   };
 
+  function copyFriendTask(task) {
+    const date = today();
+    const title = task.title.trim().slice(0, 120);
+    const plan = sync.current.latest;
+    const matchName = (value) => value.trim().toLowerCase() === title.toLowerCase();
+    const duplicate = (plan.settings.targets || []).some(
+      (rule) =>
+        matchName(rule.title) &&
+        rule.repeat === task.repeat &&
+        (rule.repeat === 'once'
+          ? rule.startDate === date
+          : rule.startDate <= date && (!rule.endDate || rule.endDate >= date)),
+    );
+    const plannedSyllabus =
+      task.repeat === 'once' &&
+      getDayTasks(plan, date).some((row) => row.topicId && matchName(row.title));
+    if (duplicate || plannedSyllabus || !title) return false;
+    update((draft) =>
+      addTarget(
+        draft,
+        {
+          title,
+          minutes: Math.max(1, Math.min(1440, Math.round(task.minutes) || 30)),
+          repeat: task.repeat,
+        },
+        date,
+      ),
+    );
+    return true;
+  }
+
   if (screen !== 'tracker') {
     return (
       <main className="auth">
@@ -316,7 +401,7 @@ function App() {
           {screen === 'login' && (
             <form onSubmit={login}>
               <label>
-                Tracker password
+                Tracker password or friend login code
                 <input
                   type="password"
                   name="password"
@@ -345,7 +430,7 @@ function App() {
     <div className="shell">
       <aside className="sidebar">
         <div className="brand">
-          StudyOS<small>Personal study planner</small>
+          StudyOS<small>{account.isOwner ? 'Personal study planner' : account.name}</small>
         </div>
         <nav className="nav" aria-label="Study pages">
           {Object.entries(pages).map(([key, label]) => (
@@ -371,7 +456,7 @@ function App() {
             Import progress JSON
           </button>
           <input type="file" accept=".json,application/json" hidden ref={file} onChange={importFile} />
-          <button className="btn" disabled={!!sync.current.pending} onClick={logout}>
+          <button className="btn" disabled={fileBusy || !!sync.current.pending} onClick={logout}>
             Sign out
           </button>
           <p className="muted" role="status">
@@ -442,6 +527,9 @@ function App() {
         )}
         {page === 'weekly' && <Weekly {...common} week={week} setWeek={setWeek} />}
         {page === 'roadmap' && <Roadmap {...common} />}
+        {page === 'friends' && (
+          <Friends request={request} onCopy={copyFriendTask} today={today()} profileId={account.id} />
+        )}
         {supportsFileLink() && (
           <footer className="footer backup-tools">
             <span>{linked ? 'Linked backup · ' + linked.name : 'No local backup file linked'}</span>

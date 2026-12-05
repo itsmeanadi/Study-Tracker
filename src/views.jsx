@@ -1,15 +1,21 @@
 import React, { useState } from 'react';
 import {
   activeTopics,
+  addTarget,
   addDays,
   color,
   currentWeek,
+  dismissDayTask,
   done,
   formatDate,
+  getCompletionSeries,
+  getDayTasks,
   getPlan,
   hours,
   percent,
   safeURL,
+  setDayTaskCompleted,
+  stopTarget,
   statuses,
   syllabusHours,
   today,
@@ -35,7 +41,7 @@ function Bar({ progress, tint }) {
   );
 }
 
-function ProgressHeading({ label, count, total, children }) {
+function ProgressHeading({ label, count, total, unit = 'topics', children }) {
   const progress = total ? Math.round((count / total) * 100) : 0;
   return (
     <>
@@ -44,7 +50,10 @@ function ProgressHeading({ label, count, total, children }) {
           <span className="eyebrow">{label}</span>
           <h2 className="big-progress">
             {count}
-            <span> / {total} topics done</span>
+            <span>
+              {' '}
+              / {total} {unit} done
+            </span>
           </h2>
         </div>
         <span className="percentage">{progress}%</span>
@@ -88,19 +97,13 @@ function CourseProgress({ state, topics, editCourse }) {
   );
 }
 
-function Activity({ state, week, selected, selectDay, showWeek }) {
-  const logs = weekLogs(state, week);
-  const start = weekStart(state, week);
-  const days = Array.from({ length: 7 }, (_, index) => {
-    const date = addDays(start, index);
-    return { date, minutes: totalMinutes(logs.filter((log) => log.date === date)) };
-  });
-  const goal = state.settings.weeklyHours * 60;
-  const max = Math.max(goal / 7, ...days.map((day) => day.minutes));
+function CompletionChart({ state, week, selected, selectDay, showWeek }) {
+  const syllabus = weekTopics(state, week);
+  const days = getCompletionSeries(state, week);
   return (
     <section className="card activity">
       <div className="sectionhead">
-        <h2>{showWeek ? 'This week' : 'Study activity'}</h2>
+        <h2>Content completion</h2>
         {showWeek && (
           <button className="text-btn" onClick={() => showWeek(week)}>
             Goals →
@@ -108,28 +111,56 @@ function Activity({ state, week, selected, selectDay, showWeek }) {
         )}
       </div>
       <div className="weekly-number">
-        {hours(totalMinutes(logs))}
-        <span> / {state.settings.weeklyHours}h</span>
+        {syllabus.filter(done).length}
+        <span> / {syllabus.length} weekly topics</span>
       </div>
-      <Bar progress={(totalMinutes(logs) / goal) * 100} />
-      <div className="study-chart" aria-label="Daily study time this week">
-        {days.map(({ date, minutes }) => (
+      <Bar progress={percent(syllabus)} />
+      <div className="study-chart" role="group" aria-label="Daily target completion this week">
+        {days.map(({ date, completed, total }) => (
           <button
             type="button"
             key={date}
             aria-pressed={date === selected}
-            aria-label={formatDate(date) + ', ' + minutes + ' minutes studied'}
+            aria-label={formatDate(date) + ', ' + completed + ' of ' + total + ' targets complete'}
             onClick={() => selectDay(date)}
           >
-            <span>{hours(minutes)}</span>
+            <span>{total ? completed + '/' + total : '–'}</span>
             <span className="study-chart-track">
-              <i style={{ height: (minutes / max) * 100 + '%' }} />
+              <i style={{ height: (total ? (completed / total) * 100 : 0) + '%' }} />
             </span>
             <span>{formatDate(date, { weekday: 'short' })}</span>
           </button>
         ))}
       </div>
-      <p className="chart-guide">Study hours · select a day</p>
+      <p className="chart-guide">Daily targets completed / assigned · select a day</p>
+    </section>
+  );
+}
+
+function SyllabusChart({ topics }) {
+  const byWeek = new Map();
+  for (const topic of topics) {
+    if (!byWeek.has(topic.week)) byWeek.set(topic.week, []);
+    byWeek.get(topic.week).push(topic);
+  }
+  if (!byWeek.size) return null;
+  const groups = [...byWeek.entries()].sort(([a], [b]) => a - b);
+  return (
+    <section className="syllabus-completion">
+      <h2>Syllabus completion by week</h2>
+      <div className="study-chart syllabus-chart" role="group" aria-label="Syllabus completion by week">
+        {groups.map(([week, items]) => (
+          <div className="syllabus-chart-week" key={week}>
+            <span>
+              {items.filter(done).length}/{items.length}
+            </span>
+            <span className="study-chart-track" aria-hidden="true">
+              <i style={{ height: percent(items) + '%' }} />
+            </span>
+            <span>Week {week}</span>
+          </div>
+        ))}
+      </div>
     </section>
   );
 }
@@ -230,6 +261,125 @@ function TopicCard({ state, topic, open }) {
   );
 }
 
+function QuickTarget({ date, update }) {
+  const [adding, setAdding] = useState(false);
+  return adding ? (
+    <form
+      className="target-quick-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const title = form.get('title').trim();
+        if (!title) return;
+        update((draft) =>
+          addTarget(
+            draft,
+            { title, minutes: Number(form.get('minutes')), repeat: form.get('repeat') },
+            date,
+          ),
+        );
+        setAdding(false);
+      }}
+    >
+      <label>
+        Target
+        <input name="title" required maxLength={120} placeholder="e.g. DSA practice" autoFocus />
+      </label>
+      <label>
+        Minutes
+        <input name="minutes" type="number" min="1" max="1440" required defaultValue="30" />
+      </label>
+      <label>
+        Repeat
+        <select name="repeat" defaultValue="daily">
+          <option value="daily">Every day</option>
+          <option value="once">Once</option>
+        </select>
+      </label>
+      <div className="row">
+        <button type="submit" className="btn primary">
+          Add
+        </button>
+        <button type="button" className="text-btn" onClick={() => setAdding(false)}>
+          Cancel
+        </button>
+      </div>
+    </form>
+  ) : (
+    <button className="btn primary small" onClick={() => setAdding(true)}>
+      + Add target
+    </button>
+  );
+}
+
+function DailyTask({ state, task, date, open, update }) {
+  const topic = state.topics.find((topic) => topic.id === task.topicId);
+  const course = topic && courseFor(state, topic);
+  const checked = task.completed;
+  return (
+    <article className={'target ' + (checked ? 'checked' : '')} style={courseStyle(course)}>
+      <div className="target-main">
+        <button
+          className="target-check"
+          aria-pressed={checked}
+          aria-label={
+            (checked ? 'Undo' : 'Complete') +
+            ' daily target: ' +
+            task.title +
+            (task.carried ? ' due ' + formatDate(task.dueDate) : '')
+          }
+          onClick={() => update((draft) => setDayTaskCompleted(draft, date, task, !checked))}
+        >
+          {checked ? '✓' : ''}
+        </button>
+        <div className="topic-info">
+          <b className="topic-title">{task.title}</b>
+          <p className="muted">
+            {[
+              topic ? course?.name : 'Custom target',
+              task.minutes + ' min',
+              topic?.status,
+              task.carried ? 'Due ' + formatDate(task.dueDate) : null,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
+        </div>
+        <div className="task-actions">
+          {topic && (
+            <button className="text-btn" onClick={() => open('session', null, topic.id)}>
+              Log study
+            </button>
+          )}
+          {(task.carried || task.recurringId) && !checked && (
+            <button
+              className="text-btn"
+              aria-label={'Dismiss ' + task.title + ' due ' + formatDate(task.dueDate)}
+              onClick={() => update((draft) => dismissDayTask(draft, date, task))}
+            >
+              Skip
+            </button>
+          )}
+        </div>
+      </div>
+      {topic && (topic.detail || topic.proof) && (
+        <details className="topic-details">
+          <summary>Topic details</summary>
+          {topic.detail && <p>{topic.detail}</p>}
+          {topic.proof && (
+            <p>
+              <b>Completion test</b> · {topic.proof}
+            </p>
+          )}
+          <button className="text-btn" onClick={() => open('topic', topic)}>
+            Edit topic
+          </button>
+        </details>
+      )}
+    </article>
+  );
+}
+
 export function Daily({
   state,
   date,
@@ -243,22 +393,17 @@ export function Daily({
 }) {
   const week = currentWeek(state, date);
   const plan = getPlan(state, date);
-  const targets = (plan?.ids || []).map((id) => state.topics.find((topic) => topic.id === id));
+  const targets = getDayTasks(state, date);
+  const planned = targets.filter((task) => !task.carried);
+  const backlog = targets.filter((task) => task.carried);
+  const repeaters = (state.settings.targets || []).filter(
+    (rule) => rule.repeat === 'daily' && !rule.endDate,
+  );
   const sessions = state.logs
     .filter((log) => log.date === date)
     .slice()
     .reverse();
-  const completed = plan?.completed.length || 0;
-  function toggle(id) {
-    update((draft) => {
-      const selection = getPlan(draft, date);
-      const list = selection.completed;
-      draft.settings.dailyPlans[date] = {
-        ...selection,
-        completed: list.includes(id) ? list.filter((item) => item !== id) : [...list, id],
-      };
-    });
-  }
+  const completed = targets.filter((task) => task.completed).length;
   return (
     <>
       <div className="datebar">
@@ -296,65 +441,68 @@ export function Daily({
               label={date === today() ? 'Today’s plan' : formatDate(date) + ' plan'}
               count={completed}
               total={targets.length}
+              unit="targets"
             >
               {targets.length - completed} remaining · {hours(totalMinutes(sessions))} studied
             </ProgressHeading>
             <div className="task-header">
               <h2>Tasks</h2>
-              <button className="text-btn" onClick={() => open('plan')}>
-                {plan ? 'Edit plan' : '+ Plan day'}
-              </button>
+              <div className="row target-header-actions">
+                <button className="text-btn" onClick={() => open('plan')}>
+                  {plan ? 'Edit plan' : 'Plan day'}
+                </button>
+                <QuickTarget key={date} {...{ date, update }} />
+              </div>
             </div>
-            {targets.length ? (
+            {planned.length ? (
               <div className="target-list">
-                {targets.map((topic) => {
-                  const checked = plan.completed.includes(topic.id);
-                  const course = courseFor(state, topic);
-                  return (
-                    <article
-                      className={'target ' + (checked ? 'checked' : '')}
-                      key={topic.id}
-                      style={courseStyle(course)}
-                    >
-                      <div className="target-main">
-                        <button
-                          className="target-check"
-                          aria-pressed={checked}
-                          aria-label={(checked ? 'Undo' : 'Complete') + ' daily target: ' + topic.title}
-                          onClick={() => toggle(topic.id)}
-                        >
-                          {checked ? '✓' : ''}
-                        </button>
-                        <div className="topic-info">
-                          <b className="topic-title">{topic.title}</b>
-                          <p className="muted">
-                            {course?.name} · {topic.hours}h · {topic.status}
-                          </p>
-                        </div>
-                        <button className="text-btn" onClick={() => open('session', null, topic.id)}>
-                          Log study
-                        </button>
-                      </div>
-                      {(topic.detail || topic.proof) && (
-                        <details className="topic-details">
-                          <summary>Topic details</summary>
-                          {topic.detail && <p>{topic.detail}</p>}
-                          {topic.proof && (
-                            <p>
-                              <b>Completion test</b> · {topic.proof}
-                            </p>
-                          )}
-                          <button className="text-btn" onClick={() => open('topic', topic)}>
-                            Edit topic
-                          </button>
-                        </details>
-                      )}
-                    </article>
-                  );
-                })}
+                {planned.map((task) => (
+                  <DailyTask key={task.id} {...{ state, task, date, open, update }} />
+                ))}
               </div>
             ) : (
               <p className="empty">Nothing scheduled for this day.</p>
+            )}
+            {!!backlog.length && (
+              <details
+                className="backlog-section"
+                key={date}
+                open={backlog.length <= 12 ? true : undefined}
+              >
+                <summary>
+                  Backlog{' '}
+                  <span className="muted">
+                    · {backlog.filter((task) => !task.completed).length} remaining
+                  </span>
+                </summary>
+                <div className="target-list">
+                  {backlog.map((task) => (
+                    <DailyTask key={task.id} {...{ state, task, date, open, update }} />
+                  ))}
+                </div>
+              </details>
+            )}
+            {!!repeaters.length && (
+              <details className="backlog-section">
+                <summary>Manage daily targets</summary>
+                {repeaters.map((rule) => (
+                  <div className="row spread recurring-rule" key={rule.id}>
+                    <span>
+                      {rule.title} <small className="muted">· {rule.minutes} min daily</small>
+                    </span>
+                    <button
+                      className="text-btn"
+                      onClick={() => {
+                        if (confirm('Stop scheduling new occurrences of this target?')) {
+                          update((draft) => stopTarget(draft, rule.id, today()));
+                        }
+                      }}
+                    >
+                      Stop repeating
+                    </button>
+                  </div>
+                ))}
+              </details>
             )}
             <p className="quiet-note">
               Daily checks record your work. Topic mastery is tracked separately. Day 7 is for review and
@@ -384,7 +532,7 @@ export function Daily({
           </section>
         </div>
         <aside className="focus-side">
-          <Activity {...{ state, week, selectDay, showWeek }} selected={date} />
+          <CompletionChart {...{ state, week, selectDay, showWeek }} selected={date} />
           <section className="side-progress">
             <div className="sectionhead">
               <h2>Course progress</h2>
@@ -517,28 +665,7 @@ export function Weekly({ state, week, setWeek, selectDay, open, update, removeSe
           </section>
         </div>
         <aside className="focus-side">
-          <Activity {...{ state, week, selectDay }} />
-          <section className="side-progress">
-            <h2>Daily targets</h2>
-            <div className="day-goals">
-              {Array.from({ length: 7 }, (_, i) => {
-                const date = addDays(weekStart(state, week), i);
-                const plan = getPlan(state, date);
-                return (
-                  <button className="day-target" key={date} onClick={() => selectDay(date)}>
-                    {formatDate(date, { weekday: 'short' })}
-                    <strong>{plan ? plan.completed.length + '/' + plan.ids.length : '–'}</strong>
-                    {plan && (
-                      <Bar
-                        progress={plan.ids.length ? (plan.completed.length / plan.ids.length) * 100 : 0}
-                        tint="#13896e"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </section>
+          <CompletionChart {...{ state, week, selectDay }} />
           <section className="side-progress">
             <details>
               <summary className="section-summary">{sessions.length} study sessions</summary>
@@ -579,6 +706,7 @@ export function Roadmap({ state, open, archive }) {
           {hours(totalMinutes(state.logs))} studied
         </ProgressHeading>
         <CourseProgress state={state} topics={topics} editCourse={open} />
+        <SyllabusChart topics={topics} />
       </section>
       <section className="card roadmap-panel">
         <div className="sectionhead">

@@ -23,10 +23,12 @@ async function withBackupStore(mode, operation) {
   }
 }
 
-export const restoreLink = () =>
-  withBackupStore('readonly', (store) => store.get('progress')).catch(() => null);
-export const rememberLink = (handle) =>
-  withBackupStore('readwrite', (store) => store.put(handle, 'progress')).catch(() => {});
+const backupKey = (profileId) => (profileId === 'personal' ? 'progress' : 'progress:' + profileId);
+
+export const restoreLink = (profileId) =>
+  withBackupStore('readonly', (store) => store.get(backupKey(profileId))).catch(() => null);
+export const rememberLink = (handle, profileId) =>
+  withBackupStore('readwrite', (store) => store.put(handle, backupKey(profileId))).catch(() => {});
 export const openBackup = async () => (await window.showOpenFilePicker({ types }))[0];
 export const createBackup = () =>
   window.showSaveFilePicker({ suggestedName: 'StudyOS-progress.json', types });

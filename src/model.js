@@ -57,6 +57,8 @@ export function fresh(startDate = today()) {
       weeklyHours: 25,
       weeklyReview: {},
       dailyPlans: {},
+      targets: [],
+      taskOutcomes: {},
       contentVersion: 5,
     },
     courses: structuredClone(seed.courses),
@@ -171,6 +173,8 @@ export function importProgress(input) {
     contentVersion: 5,
     weeklyReview: {},
     dailyPlans: {},
+    targets: [],
+    taskOutcomes: {},
   };
   if (object(source.weeklyReview)) {
     for (const [week, review] of Object.entries(source.weeklyReview)) {
@@ -206,7 +210,84 @@ export function importProgress(input) {
     }
   }
   if (source.migratedFromBroadModules === true) settings.migratedFromBroadModules = true;
+  settings.targets = importTargets(source.targets);
+  settings.taskOutcomes = importTaskOutcomes(
+    source.taskOutcomes,
+    new Set(topics.map((topic) => topic.id)),
+    settings.targets,
+  );
   return { schemaVersion: 1, settings, courses, topics, logs };
+}
+
+function targetTitle(value) {
+  return string(value).trim().slice(0, 120);
+}
+
+function importTargets(source) {
+  if (!Array.isArray(source)) return [];
+  const known = new Set();
+  const targets = [];
+  for (const entry of source) {
+    if (
+      !object(entry) ||
+      !recordId(entry.id) ||
+      known.has(entry.id) ||
+      !targetTitle(entry.title) ||
+      !Number.isInteger(entry.minutes) ||
+      !numberIn(entry.minutes, 1, 1440) ||
+      !['daily', 'once'].includes(entry.repeat) ||
+      !validDate(entry.startDate)
+    )
+      continue;
+    const target = {
+      id: entry.id,
+      title: targetTitle(entry.title),
+      minutes: entry.minutes,
+      repeat: entry.repeat,
+      startDate: entry.startDate,
+    };
+    if (target.repeat === 'daily' && validDate(entry.endDate) && entry.endDate >= target.startDate) {
+      target.endDate = entry.endDate;
+    }
+    known.add(target.id);
+    targets.push(target);
+  }
+  return targets;
+}
+
+const topicTaskId = (topicId) => 'topic:' + topicId;
+const targetTaskId = (targetId, date) => 'target:' + targetId + ':' + date;
+
+function targetTaskParts(id) {
+  return { targetId: id.slice(7, -11), dueDate: id.slice(-10) };
+}
+
+function importTaskOutcomes(source, topicIds, targets) {
+  if (!object(source)) return {};
+  const targetById = new Map(targets.map((target) => [target.id, target]));
+  const outcomes = {};
+  for (const [date, changes] of Object.entries(source)) {
+    if (!validDate(date) || !object(changes)) continue;
+    const valid = {};
+    for (const [id, value] of Object.entries(changes)) {
+      if (value !== 'finished' && value !== 'dismissed') continue;
+      if (id.startsWith('topic:') && topicIds.has(id.slice(6))) valid[id] = value;
+      if (!id.startsWith('target:') || id.at(-11) !== ':') continue;
+      const { targetId, dueDate } = targetTaskParts(id);
+      const target = targetById.get(targetId);
+      if (
+        target &&
+        validDate(dueDate) &&
+        dueDate <= date &&
+        dueDate >= target.startDate &&
+        (target.repeat !== 'once' || dueDate === target.startDate) &&
+        (!target.endDate || dueDate <= target.endDate)
+      )
+        valid[id] = value;
+    }
+    if (Object.keys(valid).length) outcomes[date] = valid;
+  }
+  return outcomes;
 }
 
 export function getPlan(state, date) {
@@ -221,12 +302,17 @@ export function getPlan(state, date) {
     for (const course of state.courses) {
       const group = topics.filter((topic) => topic.courseId === course.id);
       group.forEach((topic, index) => {
-        if (Math.floor(((index + 0.5) * 6) / group.length) === weekday) ids.push(topic.id);
+        if (assignmentDay(index, group.length) === weekday) ids.push(topic.id);
       });
     }
   } else {
+    const { finished, dismissed, practicedLater } = taskHistory(state, date);
     ids = activeTopics(state)
-      .filter((topic) => topic.week <= week && !done(topic))
+      .filter((topic) => {
+        const taskId = topicTaskId(topic.id);
+        const outstanding = !done(topic) || practicedLater.has(topic.id);
+        return topic.week <= week && outstanding && !finished.has(taskId) && !dismissed.has(taskId);
+      })
       .sort((a, b) => a.week - b.week)
       .slice(0, 3)
       .map((topic) => topic.id);
@@ -240,6 +326,191 @@ export function getPlan(state, date) {
       sessionLogs.some((log) => log.topicId === id && done({ status: log.statusAfter })),
     ),
   };
+}
+
+const assignmentDay = (index, count) => Math.floor(((index + 0.5) * 6) / count);
+
+function syllabusSchedule(state) {
+  const groups = new Map();
+  for (const topic of activeTopics(state)) {
+    const key = JSON.stringify([topic.courseId, topic.week]);
+    const group = groups.get(key) || [];
+    group.push(topic);
+    groups.set(key, group);
+  }
+  const assigned = new Map();
+  for (const group of groups.values()) {
+    const start = weekStart(state, group[0].week);
+    group.forEach((topic, index) => {
+      assigned.set(topic.id, addDays(start, assignmentDay(index, group.length)));
+    });
+  }
+  return assigned;
+}
+
+function taskHistory(state, date) {
+  const finished = new Set();
+  const dismissed = new Set();
+  const practicedLater = new Set();
+  for (const [key, actions] of Object.entries(state.settings.taskOutcomes || {})) {
+    if (key > date) continue;
+    for (const [id, action] of Object.entries(actions)) {
+      if (action === 'dismissed') dismissed.add(id);
+      if (key < date && action === 'finished') finished.add(id);
+    }
+  }
+  for (const [key, plan] of Object.entries(state.settings.dailyPlans || {})) {
+    if (key < date) for (const id of plan.completed) finished.add(topicTaskId(id));
+  }
+  for (const log of state.logs) {
+    if (!done({ status: log.statusAfter })) continue;
+    if (log.date < date) finished.add(topicTaskId(log.topicId));
+    if (log.date > date) practicedLater.add(log.topicId);
+  }
+  return { finished, dismissed, practicedLater };
+}
+
+function addCustomDayTasks(rows, state, date, earlier, todayActions) {
+  // Show the oldest pending occurrences first. More appear as those are resolved.
+  const pageSize = 90;
+  for (const target of state.settings.targets || []) {
+    if (target.startDate > date) continue;
+    const finalDate = target.repeat === 'once' ? target.startDate : target.endDate || date;
+    const add = (dueDate) => {
+      const id = targetTaskId(target.id, dueDate);
+      if (earlier.dismissed.has(id) || earlier.finished.has(id)) return false;
+      rows.push({
+        id,
+        title: target.title,
+        minutes: target.minutes,
+        recurringId: target.id,
+        dueDate,
+        carried: dueDate < date,
+        completed: todayActions[id] === 'finished',
+      });
+      return true;
+    };
+    let pending = 0;
+    let due = target.startDate;
+    for (; due < date && due <= finalDate && pending < pageSize; due = addDays(due, 1)) {
+      if (add(due) && todayActions[targetTaskId(target.id, due)] !== 'finished') pending++;
+    }
+    if (due < date && due <= finalDate) {
+      for (const [id, value] of Object.entries(todayActions)) {
+        if (value !== 'finished' || !id.startsWith('target:')) continue;
+        const { targetId, dueDate } = targetTaskParts(id);
+        if (targetId === target.id && dueDate >= due && dueDate < date && dueDate <= finalDate)
+          add(dueDate);
+      }
+    }
+    if (date <= finalDate) add(date);
+  }
+}
+
+export function getDayTasks(state, date) {
+  const base = getPlan(state, date);
+  const baseIds = new Set(base?.ids || []);
+  const baseCompleted = new Set(base?.completed || []);
+  const actions = state.settings.taskOutcomes?.[date] || {};
+  const history = taskHistory(state, date);
+  const earliestDue = new Map();
+  for (const [id, assignment] of syllabusSchedule(state)) {
+    if (assignment < date && !Object.hasOwn(state.settings.dailyPlans || {}, assignment)) {
+      earliestDue.set(id, assignment);
+    }
+  }
+  for (const [plannedDate, plan] of Object.entries(state.settings.dailyPlans || {})) {
+    if (plannedDate >= date) continue;
+    for (const id of plan.ids) {
+      if (!earliestDue.has(id) || plannedDate < earliestDue.get(id)) earliestDue.set(id, plannedDate);
+    }
+  }
+  const rows = [];
+  for (const topic of state.topics) {
+    const id = topicTaskId(topic.id);
+    const dueDate = earliestDue.get(topic.id);
+    const completed = actions[id] === 'finished' || baseCompleted.has(topic.id);
+    const outstandingThen = !done(topic) || history.practicedLater.has(topic.id);
+    const carried = !!dueDate && !history.finished.has(id) && (outstandingThen || completed);
+    const planned = baseIds.has(topic.id) && (!history.finished.has(id) || completed);
+    if ((!planned && !carried) || history.dismissed.has(id)) continue;
+    if (topic.archived && !completed && !planned) continue;
+    rows.push({
+      id,
+      title: topic.title,
+      minutes: Math.round(topic.hours * 60),
+      topicId: topic.id,
+      dueDate: carried ? dueDate : date,
+      carried,
+      completed,
+    });
+  }
+  addCustomDayTasks(rows, state, date, history, actions);
+  return rows.sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+}
+
+function changeOutcome(state, date, id, value) {
+  const outcomes = (state.settings.taskOutcomes ||= {});
+  if (value) {
+    const updates = (outcomes[date] ||= {});
+    updates[id] = value;
+  } else if (outcomes[date]) {
+    delete outcomes[date][id];
+    if (!Object.keys(outcomes[date]).length) delete outcomes[date];
+  }
+}
+
+export function setDayTaskCompleted(state, date, row, checked) {
+  const plan = row.topicId && getPlan(state, date);
+  if (
+    plan &&
+    (plan.completed.includes(row.topicId) || (!row.carried && plan.ids.includes(row.topicId)))
+  ) {
+    const completed = new Set(plan.completed);
+    if (checked) completed.add(row.topicId);
+    else completed.delete(row.topicId);
+    state.settings.dailyPlans[date] = { ...plan, completed: [...completed] };
+    changeOutcome(state, date, row.id);
+    return;
+  }
+  changeOutcome(state, date, row.id, checked ? 'finished' : undefined);
+}
+
+export function dismissDayTask(state, date, row) {
+  changeOutcome(state, date, row.id, 'dismissed');
+}
+
+export function addTarget(state, fields, date) {
+  const title = targetTitle(fields.title);
+  const minutes = Number(fields.minutes);
+  if (
+    !title ||
+    !Number.isInteger(minutes) ||
+    !numberIn(minutes, 1, 1440) ||
+    !['daily', 'once'].includes(fields.repeat) ||
+    !validDate(date)
+  ) {
+    throw Error('Enter a target name and between 1 and 1440 minutes.');
+  }
+  const rule = { id: uid(), title, minutes, repeat: fields.repeat, startDate: date };
+  (state.settings.targets ||= []).push(rule);
+  return rule;
+}
+
+export function stopTarget(state, ruleId, date) {
+  const rule = state.settings.targets?.find((target) => target.id === ruleId);
+  if (rule?.repeat !== 'daily' || (rule.endDate && date >= rule.endDate)) return;
+  if (date >= rule.startDate) rule.endDate = date;
+  else state.settings.targets = state.settings.targets.filter((target) => target.id !== ruleId);
+}
+
+export function getCompletionSeries(state, week) {
+  const start = weekStart(state, week);
+  return Array.from({ length: 7 }, (_, index) => {
+    const date = addDays(start, index);
+    const rows = getDayTasks(state, date);
+    return { date, completed: rows.filter((row) => row.completed).length, total: rows.length };
+  });
 }
 
 export function saveSession(state, fields, date, existing) {
@@ -256,12 +527,9 @@ export function saveSession(state, fields, date, existing) {
   };
   if (existing) state.logs[state.logs.findIndex((log) => log.id === existing.id)] = session;
   else state.logs.push(session);
-  const plan = getPlan(state, session.date);
-  if (done({ status: session.statusAfter }) && plan?.ids.includes(topic.id)) {
-    state.settings.dailyPlans[session.date] = {
-      ...plan,
-      completed: [...new Set([...plan.completed, topic.id])],
-    };
+  if (done({ status: session.statusAfter })) {
+    const row = getDayTasks(state, session.date).find((task) => task.topicId === topic.id);
+    if (row) setDayTaskCompleted(state, session.date, row, true);
   }
   if (session.statusAfter) topic.status = session.statusAfter;
   else if (topic.status === 'Not started') topic.status = 'Learning';

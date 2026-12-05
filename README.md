@@ -1,6 +1,13 @@
 # StudyOS
 
-StudyOS is a single-user IITM BS degree planner built with React, Express, Node.js, and MongoDB. It includes the original 144-topic syllabus, daily plans, study sessions and evidence, weekly goals and reflections, course progress, and V4/V5 JSON backup support.
+StudyOS is an IITM BS degree planner built with React, Express, Node.js, and MongoDB. It includes the original 144-topic syllabus, daily plans and backlogs, recurring targets, completion charts, study sessions, weekly goals, and V4/V5 JSON backup support. The owner can invite friends to create private trackers on the same deployment.
+
+## Daily targets and Friends
+
+- **Add target** creates a custom target for the selected day. The form defaults to 30 minutes every day and supports one-off targets. Use **Manage daily targets** to stop a recurring target.
+- Unfinished targets carry forward in **Backlog** with their original due dates. Complete a carried task or use **Skip** to clear it. Each missed recurring occurrence is tracked separately.
+- **Content completion** shows completed syllabus topics and daily checkmarks. The roadmap also charts syllabus completion across planned weeks. Study sessions still retain their duration, notes, and evidence.
+- In **Friends**, the owner creates a separate login code for each friend and can revoke access. Send the code privately to the intended person. It works as that person's password, and the app displays it only when created. A friend can enable progress sharing to show course completion and copyable tasks to the signed-in group. Sharing starts off, and private study records remain in that friend's tracker.
 
 ## Run locally
 

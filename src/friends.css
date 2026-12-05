@@ -1,0 +1,117 @@
+.friends-layout {
+  align-items: start;
+}
+
+.friend-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.friend-list .btn[aria-pressed='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--soft);
+}
+
+.friend-list .btn,
+.friend-row b,
+.friend-completion b {
+  overflow-wrap: anywhere;
+}
+
+.friend-completion {
+  margin-bottom: 12px;
+}
+
+.friend-completion .bar {
+  margin-top: 6px;
+}
+
+.friends-course-detail,
+.friends-invites-list {
+  margin-top: 16px;
+}
+
+.friends-course-detail summary,
+.friends-invites-list summary {
+  margin-bottom: 10px;
+}
+
+.friends-rows {
+  display: grid;
+}
+
+.friend-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.friend-row > div {
+  min-width: 0;
+}
+
+.friend-row p {
+  margin: 4px 0 0;
+}
+
+.friend-row button {
+  flex-shrink: 0;
+}
+
+.friends-feedback:empty {
+  margin: 0;
+}
+
+.friends-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.friends-form input:not([type='checkbox']) {
+  margin-top: 5px;
+}
+
+.friends-checkbox {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.friends-checkbox input {
+  width: auto;
+}
+
+.friend-invite-code {
+  margin-top: 16px;
+  padding: 12px;
+  background: var(--soft);
+  border-radius: 8px;
+}
+
+.friend-invite-code label {
+  font-weight: 650;
+}
+
+.friends-code-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.friends-code-row input {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.friends-code-row button {
+  white-space: nowrap;
+}
