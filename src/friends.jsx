@@ -1,7 +1,18 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { formatDate } from './model.js';
 import './friends.css';
 
-const statusLabel = (task) => task.status || (task.repeat === 'daily' ? 'Daily target' : 'Planned');
+const weekdayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+function cadence(task) {
+  if (task.repeat === 'daily') return 'Daily';
+  if (task.repeat === 'weekdays') {
+    return [1, 2, 3, 4, 5, 6, 0]
+      .filter((day) => task.weekdays.includes(day))
+      .map((day) => weekdayLabels[day])
+      .join(', ');
+  }
+  return 'One time';
+}
 
 function Completion({ name, completed, total }) {
   const percent = total ? Math.round((completed / total) * 100) : 0;
@@ -20,7 +31,7 @@ function Completion({ name, completed, total }) {
   );
 }
 
-function FriendProgress({ friend, onCopy }) {
+function FriendProgress({ friend, onCopy, today }) {
   const [feedback, setFeedback] = useState('');
 
   function copyTask(task) {
@@ -28,7 +39,11 @@ function FriendProgress({ friend, onCopy }) {
       setFeedback('“' + task.title + '” is already in your plan.');
       return;
     }
-    setFeedback('Added “' + task.title + '” to today’s plan.');
+    const weekday = new Date(today + 'T00:00:00Z').getUTCDay();
+    const scheduledLater = task.repeat === 'weekdays' && !task.weekdays.includes(weekday);
+    setFeedback(
+      'Added “' + task.title + '” to ' + (scheduledLater ? 'your schedule.' : 'today’s plan.'),
+    );
   }
 
   return (
@@ -58,8 +73,14 @@ function FriendProgress({ friend, onCopy }) {
             <div>
               <b>{task.title}</b>
               <p className="muted">
-                {task.minutes} min · {task.repeat === 'daily' ? 'Daily' : 'One time'} ·{' '}
-                {statusLabel(task)}
+                {[
+                  task.minutes + ' min',
+                  cadence(task),
+                  task.endDate && 'Through ' + formatDate(task.endDate),
+                  task.status || 'Planned',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
               </p>
             </div>
             <button
@@ -371,7 +392,7 @@ export function Friends({ request, onCopy, profileId, today }) {
               </button>
             </section>
           )}
-          {friend && <FriendProgress key={friend.id} friend={friend} onCopy={onCopy} />}
+          {friend && <FriendProgress key={friend.id} friend={friend} onCopy={onCopy} today={today} />}
         </div>
         <aside className="focus-side">
           <SharingSettings

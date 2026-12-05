@@ -162,8 +162,9 @@ function App() {
 
   function update(change) {
     const draft = structuredClone(sync.current.latest);
-    change(draft);
-    replace(draft);
+    const result = change(draft);
+    if (result !== false) replace(draft);
+    return result;
   }
 
   function freezeToday(latest) {
@@ -367,10 +368,14 @@ function App() {
     const title = task.title.trim().slice(0, 120);
     const plan = sync.current.latest;
     const matchName = (value) => value.trim().toLowerCase() === title.toLowerCase();
+    const weekdays = task.weekdays || [];
     const duplicate = (plan.settings.targets || []).some(
       (rule) =>
         matchName(rule.title) &&
         rule.repeat === task.repeat &&
+        (rule.repeat !== 'weekdays' ||
+          (rule.weekdays.length === weekdays.length &&
+            weekdays.every((day) => rule.weekdays.includes(day)))) &&
         (rule.repeat === 'once'
           ? rule.startDate === date
           : rule.startDate <= date && (!rule.endDate || rule.endDate >= date)),
@@ -386,6 +391,8 @@ function App() {
           title,
           minutes: Math.max(1, Math.min(1440, Math.round(task.minutes) || 30)),
           repeat: task.repeat,
+          ...(task.repeat === 'weekdays' ? { weekdays } : {}),
+          ...(task.endDate ? { endDate: task.endDate } : {}),
         },
         date,
       ),

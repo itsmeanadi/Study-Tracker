@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import { activeTopics, addDays, done, getDayTasks, today } from '../src/model.js';
+import { activeTopics, addDays, done, getDayTasks, nextTargetDate, today } from '../src/model.js';
 import { ownerId } from './store.js';
 
 export const codeFormat = /^studyos_[A-Za-z0-9_-]{43}$/;
@@ -45,13 +45,15 @@ function summary(profile, state, requestedDate) {
   const custom = (state?.settings.targets || []).flatMap((target) => {
     const row = occurrences.get(target.id);
     if (!row) return [];
+    const repeat = nextTargetDate(target, addDays(date, 1)) ? target.repeat : 'once';
     return [
       {
         id: 'target:' + target.id,
         title: target.title,
         minutes: target.minutes,
-        repeat:
-          target.repeat === 'daily' && (!target.endDate || target.endDate > date) ? 'daily' : 'once',
+        repeat,
+        ...(repeat === 'weekdays' ? { weekdays: target.weekdays } : {}),
+        ...(repeat !== 'once' && target.endDate ? { endDate: target.endDate } : {}),
         status: row.completed ? 'Completed' : row.carried ? 'Carried over' : 'Scheduled',
       },
     ];

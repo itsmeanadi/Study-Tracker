@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   activeTopics,
   addTarget,
@@ -12,6 +12,7 @@ import {
   getDayTasks,
   getPlan,
   hours,
+  moveDayTask,
   percent,
   safeURL,
   setDayTaskCompleted,
@@ -24,6 +25,7 @@ import {
   weekStart,
   weekTopics,
 } from './model.js';
+import { TopicHistory } from './topic-history.jsx';
 
 const courseFor = (state, topic) => state.courses.find((course) => course.id === topic.courseId);
 const weekRange = (state, week) => {
@@ -213,7 +215,7 @@ function Sessions({ state, sessions, open, removeSession }) {
   });
 }
 
-function TopicCard({ state, topic, open }) {
+function TopicCard({ state, topic, open, historySessions }) {
   const course = courseFor(state, topic);
   const link = safeURL(topic.url);
   return (
@@ -257,12 +259,30 @@ function TopicCard({ state, topic, open }) {
           topic.resource
         )}
       </details>
+      {historySessions && <TopicHistory sessions={historySessions} />}
     </article>
   );
 }
 
+const weekdays = [
+  [1, 'Mon'],
+  [2, 'Tue'],
+  [3, 'Wed'],
+  [4, 'Thu'],
+  [5, 'Fri'],
+  [6, 'Sat'],
+  [0, 'Sun'],
+];
+
 function QuickTarget({ date, update }) {
   const [adding, setAdding] = useState(false);
+  const [repeat, setRepeat] = useState('daily');
+  const [scheduleError, setScheduleError] = useState('');
+  function close() {
+    setAdding(false);
+    setRepeat('daily');
+    setScheduleError('');
+  }
   return adding ? (
     <form
       className="target-quick-form"
@@ -271,14 +291,22 @@ function QuickTarget({ date, update }) {
         const form = new FormData(event.currentTarget);
         const title = form.get('title').trim();
         if (!title) return;
-        update((draft) =>
-          addTarget(
-            draft,
-            { title, minutes: Number(form.get('minutes')), repeat: form.get('repeat') },
-            date,
-          ),
-        );
-        setAdding(false);
+        const selected = form.getAll('weekdays').map(Number);
+        if (repeat === 'weekdays' && !selected.length) {
+          setScheduleError('Choose at least one weekday.');
+          event.currentTarget.querySelector('[name="weekdays"]')?.focus();
+          return;
+        }
+        const fields = { title, minutes: Number(form.get('minutes')), repeat };
+        if (repeat === 'weekdays') fields.weekdays = selected;
+        if (repeat !== 'once' && form.get('endDate')) fields.endDate = form.get('endDate');
+        try {
+          update((draft) => addTarget(draft, fields, date));
+        } catch (error) {
+          setScheduleError(error.message);
+          return;
+        }
+        close();
       }}
     >
       <label>
@@ -291,16 +319,57 @@ function QuickTarget({ date, update }) {
       </label>
       <label>
         Repeat
-        <select name="repeat" defaultValue="daily">
+        <select
+          name="repeat"
+          value={repeat}
+          onChange={(event) => {
+            setRepeat(event.target.value);
+            setScheduleError('');
+          }}
+        >
           <option value="daily">Every day</option>
+          <option value="weekdays">Selected weekdays</option>
           <option value="once">Once</option>
         </select>
       </label>
-      <div className="row">
+      {repeat !== 'once' && (
+        <div className="target-schedule">
+          {repeat === 'weekdays' && (
+            <fieldset className="target-weekdays">
+              <legend>Repeat on</legend>
+              <div>
+                {weekdays.map(([day, label]) => (
+                  <label key={day}>
+                    <input
+                      type="checkbox"
+                      name="weekdays"
+                      value={day}
+                      onChange={() => setScheduleError('')}
+                    />
+                    <span>{label}</span>
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+          )}
+          <label className="target-end-date">
+            End date (optional)
+            <input
+              type="date"
+              name="endDate"
+              min={date}
+              max="9999-12-31"
+              onChange={() => setScheduleError('')}
+            />
+          </label>
+          {scheduleError && <p role="alert">{scheduleError}</p>}
+        </div>
+      )}
+      <div className="row target-quick-actions">
         <button type="submit" className="btn primary">
           Add
         </button>
-        <button type="button" className="text-btn" onClick={() => setAdding(false)}>
+        <button type="button" className="text-btn" onClick={close}>
           Cancel
         </button>
       </div>
@@ -312,10 +381,22 @@ function QuickTarget({ date, update }) {
   );
 }
 
-function DailyTask({ state, task, date, open, update }) {
+function DailyTask({ state, task, date, open, update, onMove }) {
+  const [moving, setMoving] = useState(false);
+  const [moveError, setMoveError] = useState('');
   const topic = state.topics.find((topic) => topic.id === task.topicId);
   const course = topic && courseFor(state, topic);
   const checked = task.completed;
+  const canMove = !checked && (task.carried || task.scheduledDate) && date < '9999-12-31';
+  function move(event) {
+    event.preventDefault();
+    const destination = new FormData(event.currentTarget).get('date');
+    if (onMove(task, destination)) {
+      setMoving(false);
+    } else {
+      setMoveError('This task could not be moved from this day.');
+    }
+  }
   return (
     <article className={'target ' + (checked ? 'checked' : '')} style={courseStyle(course)}>
       <div className="target-main">
@@ -326,7 +407,7 @@ function DailyTask({ state, task, date, open, update }) {
             (checked ? 'Undo' : 'Complete') +
             ' daily target: ' +
             task.title +
-            (task.carried ? ' due ' + formatDate(task.dueDate) : '')
+            (task.carried || task.scheduledDate ? ' due ' + formatDate(task.dueDate) : '')
           }
           onClick={() => update((draft) => setDayTaskCompleted(draft, date, task, !checked))}
         >
@@ -339,7 +420,9 @@ function DailyTask({ state, task, date, open, update }) {
               topic ? course?.name : 'Custom target',
               task.minutes + ' min',
               topic?.status,
-              task.carried ? 'Due ' + formatDate(task.dueDate) : null,
+              task.scheduledDate ? 'Originally due ' + formatDate(task.dueDate) : null,
+              task.scheduledDate ? 'Moved to ' + formatDate(task.scheduledDate) : null,
+              task.carried && !task.scheduledDate ? 'Due ' + formatDate(task.dueDate) : null,
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -351,7 +434,20 @@ function DailyTask({ state, task, date, open, update }) {
               Log study
             </button>
           )}
-          {(task.carried || task.recurringId) && !checked && (
+          {canMove && (
+            <button
+              className="text-btn"
+              aria-expanded={moving}
+              aria-label={'Move to… ' + task.title + ' due ' + formatDate(task.dueDate)}
+              onClick={() => {
+                setMoving(!moving);
+                setMoveError('');
+              }}
+            >
+              Move to…
+            </button>
+          )}
+          {(task.carried || task.recurringId || task.scheduledDate) && !checked && (
             <button
               className="text-btn"
               aria-label={'Dismiss ' + task.title + ' due ' + formatDate(task.dueDate)}
@@ -362,6 +458,30 @@ function DailyTask({ state, task, date, open, update }) {
           )}
         </div>
       </div>
+      {canMove && moving && (
+        <form className="task-move-form" onSubmit={move}>
+          <label>
+            New date
+            <input
+              aria-label={'New date for ' + task.title}
+              type="date"
+              name="date"
+              min={addDays(date, 1)}
+              max="9999-12-31"
+              required
+              autoFocus
+              onChange={() => setMoveError('')}
+            />
+          </label>
+          <button type="submit" className="btn primary small">
+            Move task
+          </button>
+          <button type="button" className="text-btn" onClick={() => setMoving(false)}>
+            Cancel
+          </button>
+          {moveError && <p role="alert">{moveError}</p>}
+        </form>
+      )}
       {topic && (topic.detail || topic.proof) && (
         <details className="topic-details">
           <summary>Topic details</summary>
@@ -391,19 +511,26 @@ export function Daily({
   update,
   removeSession,
 }) {
+  const [moveNotice, setMoveNotice] = useState(null);
   const week = currentWeek(state, date);
   const plan = getPlan(state, date);
   const targets = getDayTasks(state, date);
   const planned = targets.filter((task) => !task.carried);
   const backlog = targets.filter((task) => task.carried);
   const repeaters = (state.settings.targets || []).filter(
-    (rule) => rule.repeat === 'daily' && !rule.endDate,
+    (rule) => rule.repeat !== 'once' && (!rule.endDate || rule.endDate > today()),
   );
   const sessions = state.logs
     .filter((log) => log.date === date)
     .slice()
     .reverse();
   const completed = targets.filter((task) => task.completed).length;
+  function onMove(task, destination) {
+    if (!destination || destination <= date) return false;
+    const moved = update((draft) => moveDayTask(draft, date, task, destination));
+    if (moved) setMoveNotice({ title: task.title, origin: date, destination });
+    return moved;
+  }
   return (
     <>
       <div className="datebar">
@@ -454,10 +581,18 @@ export function Daily({
                 <QuickTarget key={date} {...{ date, update }} />
               </div>
             </div>
+            {moveNotice?.origin === date && (
+              <div className="notice task-move-notice" role="status">
+                {moveNotice.title} moved to {formatDate(moveNotice.destination)}.
+                <button className="text-btn" onClick={() => selectDay(moveNotice.destination)}>
+                  View day
+                </button>
+              </div>
+            )}
             {planned.length ? (
               <div className="target-list">
                 {planned.map((task) => (
-                  <DailyTask key={task.id} {...{ state, task, date, open, update }} />
+                  <DailyTask key={date + task.id} {...{ state, task, date, open, update, onMove }} />
                 ))}
               </div>
             ) : (
@@ -477,18 +612,28 @@ export function Daily({
                 </summary>
                 <div className="target-list">
                   {backlog.map((task) => (
-                    <DailyTask key={task.id} {...{ state, task, date, open, update }} />
+                    <DailyTask key={date + task.id} {...{ state, task, date, open, update, onMove }} />
                   ))}
                 </div>
               </details>
             )}
             {!!repeaters.length && (
               <details className="backlog-section">
-                <summary>Manage daily targets</summary>
+                <summary>Manage recurring targets</summary>
                 {repeaters.map((rule) => (
                   <div className="row spread recurring-rule" key={rule.id}>
                     <span>
-                      {rule.title} <small className="muted">· {rule.minutes} min daily</small>
+                      {rule.title}{' '}
+                      <small className="muted">
+                        · {rule.minutes} min{' '}
+                        {rule.repeat === 'daily'
+                          ? 'daily'
+                          : weekdays
+                              .filter(([day]) => rule.weekdays?.includes(day))
+                              .map(([, label]) => label)
+                              .join(', ')}
+                        {rule.endDate ? ' · Through ' + formatDate(rule.endDate) : ''}
+                      </small>
                     </span>
                     <button
                       className="text-btn"
@@ -682,6 +827,14 @@ export function Roadmap({ state, open, archive }) {
   const [courseFilter, setCourse] = useState('');
   const [status, setStatus] = useState('');
   const [search, setSearch] = useState('');
+  const historyByTopic = useMemo(() => {
+    const history = new Map();
+    for (const session of state.logs) {
+      if (!history.has(session.topicId)) history.set(session.topicId, []);
+      history.get(session.topicId).push(session);
+    }
+    return history;
+  }, [state.logs]);
   const topics = activeTopics(state);
   const list = topics.filter(
     (topic) =>
@@ -785,7 +938,11 @@ export function Roadmap({ state, open, archive }) {
                     <div className="course-group" style={courseStyle(course)} key={course.id}>
                       <h3 className="course-heading">{course.name}</h3>
                       {items.map((topic) => (
-                        <TopicCard {...{ state, topic, open }} key={topic.id} />
+                        <TopicCard
+                          {...{ state, topic, open }}
+                          key={topic.id}
+                          historySessions={historyByTopic.get(topic.id) || []}
+                        />
                       ))}
                     </div>
                   )
@@ -798,13 +955,16 @@ export function Roadmap({ state, open, archive }) {
           <details className="section">
             <summary>Archived topics &amp; previous broad modules</summary>
             {archived.map((topic) => (
-              <div className="topic row spread" key={topic.id}>
-                <button className="text-btn" onClick={() => open('topic', topic)}>
-                  {topic.title}
-                </button>
-                <button className="btn small" onClick={() => archive(topic, false)}>
-                  Restore
-                </button>
+              <div className="topic" key={topic.id}>
+                <div className="row spread">
+                  <button className="text-btn" onClick={() => open('topic', topic)}>
+                    {topic.title}
+                  </button>
+                  <button className="btn small" onClick={() => archive(topic, false)}>
+                    Restore
+                  </button>
+                </div>
+                <TopicHistory sessions={historyByTopic.get(topic.id)} />
               </div>
             ))}
           </details>

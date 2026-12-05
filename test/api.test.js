@@ -139,6 +139,15 @@ test('invited friends have separate plans and opt-in projections without private
   friendState.topics[1].resource = 'Private resource name';
   friendState.settings.targets = [
     { id: 'dsa', title: 'DSA drills', minutes: 30, repeat: 'daily', startDate: addDays(today(), -1) },
+    {
+      id: 'python',
+      title: 'Python drills',
+      minutes: 45,
+      repeat: 'weekdays',
+      weekdays: [2, 4],
+      startDate: addDays(today(), -7),
+      endDate: addDays(today(), 30),
+    },
   ];
   for (const [who, state] of [
     [owner, ownerState],
@@ -180,6 +189,18 @@ test('invited friends have separate plans and opt-in projections without private
   assert.deepEqual(sharedTargets, [
     { id: 'target:dsa', title: 'DSA drills', minutes: 30, repeat: 'daily', status: 'Carried over' },
   ]);
+  assert.deepEqual(
+    summary.tasks.find((task) => task.id === 'target:python'),
+    {
+      id: 'target:python',
+      title: 'Python drills',
+      minutes: 45,
+      repeat: 'weekdays',
+      weekdays: [2, 4],
+      endDate: addDays(today(), 30),
+      status: 'Carried over',
+    },
+  );
   assert(summary.tasks.some((task) => task.title === friendState.topics[1].title));
   assert(!JSON.stringify(summary).match(/Private|codeHash|logs/));
   assert.equal(

@@ -158,7 +158,8 @@
 }
 .target-quick-form {
   display: grid;
-  grid-template-columns: minmax(130px, 2fr) minmax(65px, 0.8fr) minmax(95px, 1fr) auto;
+  grid-template-columns: minmax(130px, 2fr) minmax(65px, 0.8fr) minmax(125px, 1fr);
+  max-width: 100%;
   align-items: end;
   gap: 10px;
   padding: 12px;
@@ -175,6 +176,80 @@
 .target-quick-form input,
 .target-quick-form select {
   margin-top: 3px;
+}
+.target-schedule {
+  display: grid;
+  gap: 8px;
+  grid-column: 1 / -1;
+}
+.target-weekdays {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.target-weekdays legend {
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 0 4px;
+}
+.target-weekdays > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.target-weekdays label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: white;
+  cursor: pointer;
+}
+.target-weekdays label:has(input:checked) {
+  background: var(--soft);
+  color: var(--ink);
+  border-color: var(--accent);
+}
+.target-weekdays input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.target-end-date {
+  width: min(100%, 166px);
+}
+.target-quick-actions {
+  grid-column: 1 / -1;
+}
+.task-move-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+  margin-block: 8px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.task-move-form label {
+  width: min(100%, 160px);
+  color: var(--muted);
+  font-size: 12px;
+}
+.task-move-form input {
+  margin-top: 3px;
+}
+.task-move-form [role='alert'],
+.target-weekdays [role='alert'] {
+  width: 100%;
+  margin: 4px 0 0;
+}
+.task-move-notice {
+  margin: 8px 0;
 }
 .backlog-section {
   margin-top: 12px;

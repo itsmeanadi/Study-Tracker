@@ -1,0 +1,42 @@
+.topic-history {
+  margin-inline-start: 22px;
+}
+.topic-history-count {
+  margin-inline-start: 8px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.topic-history-latest {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+  gap: 10px;
+  margin: 8px 0 12px;
+}
+.topic-history-latest > div {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--soft);
+}
+.topic-history-latest dt {
+  font-weight: 650;
+}
+.topic-history-latest dd {
+  margin: 3px 0 0;
+}
+.topic-history p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.topic-history-sessions {
+  margin: 0;
+  padding: 0;
+  list-style-position: inside;
+}
+.topic-history-sessions > li {
+  padding: 8px 0;
+  border-top: 1px solid var(--line);
+}
+.topic-history-sessions > li::marker {
+  content: '';
+}
