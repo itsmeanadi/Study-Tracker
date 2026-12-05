@@ -1,15 +1,17 @@
 import assert from 'node:assert/strict';
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { createApp } from '../server/app.js';
 import { addDays, fresh, today } from '../src/model.js';
 
 const password = 'a-test-password-of-at-least-24-characters';
 
-async function setup(t) {
+async function setup(t, configuredPassword = password) {
   const trackers = new Map();
   const profiles = new Map();
+  const signingKey = randomBytes(32);
   const store = {
+    sessionKey: async () => signingKey,
     read: async (id) => trackers.get(id),
     write: async (id, state, revision) => {
       if ((trackers.get(id)?.revision || 0) !== revision) return false;
@@ -35,7 +37,10 @@ async function setup(t) {
       return true;
     },
   };
-  const server = createApp({ env: { STUDYOS_PASSWORD: password }, store }).listen(0, '127.0.0.1');
+  const server = createApp({ env: { STUDYOS_PASSWORD: configuredPassword }, store }).listen(
+    0,
+    '127.0.0.1',
+  );
   t.after(() => server.close());
   await new Promise((resolve) => server.once('listening', resolve));
   const url = 'http://127.0.0.1:' + server.address().port + '/api/tracker';
@@ -55,6 +60,17 @@ async function setup(t) {
   };
   return { request, login, profiles };
 }
+
+test('accepts a short configured password and requires a password to be set', async (t) => {
+  const short = await setup(t, 'my-plan');
+  assert.equal((await short.request('POST', { password: 'wrong' })).status, 401);
+  const { cookie } = await short.login('my-plan');
+  assert.match(cookie, /^studyos_session=v2\./);
+  assert.equal((await short.request('GET', undefined, cookie)).status, 200);
+
+  const missing = await setup(t, '');
+  assert.equal((await missing.request('POST', { password: '' })).status, 503);
+});
 
 test('requires a session and refuses stale, cross-profile or invalid progress writes', async (t) => {
   const { request, login } = await setup(t);

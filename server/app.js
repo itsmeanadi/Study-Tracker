@@ -12,9 +12,15 @@ const profileChanged =
   'The active profile changed. Sign in to the original profile or reload your tracker.';
 
 function sessions(secret, secure, store) {
-  const key = hash(secret);
-  const signature = (payload) =>
-    createHmac('sha256', key)
+  const passwordHash = hash(secret);
+  const signature = async (payload) =>
+    createHmac('sha256', await store.sessionKey())
+      .update('studyos:v2:')
+      .update(passwordHash)
+      .update(payload)
+      .digest('base64url');
+  const legacySignature = (payload) =>
+    createHmac('sha256', passwordHash)
       .update('studyos:' + payload)
       .digest('base64url');
   const options = { httpOnly: true, sameSite: 'strict', secure, path: '/api/tracker' };
@@ -23,14 +29,14 @@ function sessions(secret, secure, store) {
     options,
     async validatePassword(password) {
       if (typeof password !== 'string') return null;
-      if (timingSafeEqual(hash(password), key)) return ownerId;
+      if (timingSafeEqual(hash(password), passwordHash)) return ownerId;
       if (!codeFormat.test(password)) return null;
       const profile = await store.profileByCode(codeDigest(password));
       return profile?.id ?? null;
     },
-    set(res, id) {
+    async set(res, id) {
       const payload = [now() + sessionSeconds, id, randomUUID()].join('.');
-      res.cookie(cookieName, payload + '.' + signature(payload), {
+      res.cookie(cookieName, 'v2.' + payload + '.' + (await signature(payload)), {
         ...options,
         maxAge: sessionSeconds * 1000,
       });
@@ -41,16 +47,21 @@ function sessions(secret, secure, store) {
         .map((part) => part.trim())
         .find((part) => part.startsWith(cookieName + '='))
         ?.slice(cookieName.length + 1);
-      // Owner sessions created before profiles were introduced remain scoped to the existing personal tracker.
-      if (!token || !/^\d{10}\.(?:(?:personal|[0-9a-f-]{36})\.)?[0-9a-f-]{36}\.[\w-]{43}$/.test(token))
-        return null;
-      const parts = token.split('.');
-      const mac = parts.pop();
+      if (!token) return null;
+      const modern = token.startsWith('v2.');
+      const signed = modern ? token.slice(3) : token;
+      // Earlier versions only issued cookies for passwords at least 24 characters long.
       if (
-        Number(parts[0]) < now() ||
-        !timingSafeEqual(Buffer.from(mac), Buffer.from(signature(parts.join('.'))))
+        (!modern && secret.length < 24) ||
+        !/^\d{10}\.(?:(?:personal|[0-9a-f-]{36})\.)?[0-9a-f-]{36}\.[\w-]{43}$/.test(signed)
       )
         return null;
+      const parts = signed.split('.');
+      const mac = parts.pop();
+      if (Number(parts[0]) < now()) return null;
+      const payload = parts.join('.');
+      const expected = modern ? await signature(payload) : legacySignature(payload);
+      if (!timingSafeEqual(Buffer.from(mac), Buffer.from(expected))) return null;
       const id = parts.length === 3 ? parts[1] : ownerId;
       const details = await store.profile(id);
       if (id !== ownerId && (!details || details.revokedAt)) return null;
@@ -71,8 +82,10 @@ export function createApp({ env = process.env, store = mongoStore(env) } = {}) {
 
   api.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (secret.length < 24) {
-      return res.status(503).json({ error: 'Configure STUDYOS_PASSWORD with at least 24 characters.' });
+    if (!secret.trim()) {
+      return res
+        .status(503)
+        .json({ error: 'Set STUDYOS_PASSWORD to the password you want to sign in with.' });
     }
     if (
       ['POST', 'PUT', 'DELETE'].includes(req.method) &&
@@ -91,7 +104,7 @@ export function createApp({ env = process.env, store = mongoStore(env) } = {}) {
     if (req.body.profileId !== undefined && req.body.profileId !== id) {
       return res.status(409).json({ error: profileChanged });
     }
-    session.set(res, id);
+    await session.set(res, id);
     res.json({ ok: true, profileId: id });
   });
 

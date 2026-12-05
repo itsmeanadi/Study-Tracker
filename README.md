@@ -12,10 +12,7 @@ StudyOS is an IITM BS degree planner built with React, Express, Node.js, and Mon
 ## Run locally
 
 1. Install Node.js 24 and create a MongoDB database or Atlas cluster.
-2. Copy `.env.example` to `.env`. Set `MONGODB_URI` and a unique, random `STUDYOS_PASSWORD` of at least 24 characters. Generate one with:
-   ```sh
-   node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
-   ```
+2. Copy `.env.example` to `.env`. Set `MONGODB_URI` and choose a sign-in password for the owner in `STUDYOS_PASSWORD`.
 3. Run `npm ci`, then `npm run dev`. Open http://127.0.0.1:5173 and sign in with the tracker password.
 4. To verify the project, run `npm test` and `npm run build`. To serve the build locally, run `npm start`.
 

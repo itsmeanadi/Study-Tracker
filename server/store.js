@@ -1,9 +1,11 @@
+import { randomBytes } from 'node:crypto';
 import { MongoClient } from 'mongodb';
 
 export const ownerId = 'personal';
 
 export function mongoStore(env) {
   let connection;
+  let signingKey;
 
   async function collection(name) {
     if (!env.MONGODB_URI) throw Error('MONGODB_URI is missing.');
@@ -21,7 +23,31 @@ export function mongoStore(env) {
     return (await connection).db(env.MONGODB_DB || 'studyos').collection(name);
   }
 
+  async function loadSessionKey() {
+    const settings = await collection('app_settings');
+    const filter = { _id: 'session_signing' };
+    const options = { upsert: true, returnDocument: 'after' };
+    try {
+      const record = await settings.findOneAndUpdate(
+        filter,
+        { $setOnInsert: { key: randomBytes(32).toString('base64url') } },
+        options,
+      );
+      return record.key;
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      return (await settings.findOne(filter)).key;
+    }
+  }
+
   return {
+    sessionKey() {
+      signingKey ||= loadSessionKey().catch((error) => {
+        signingKey = undefined;
+        throw error;
+      });
+      return signingKey;
+    },
     async read(id) {
       return (await collection('trackers')).findOne({ _id: id }, { projection: { _id: 0 } });
     },
